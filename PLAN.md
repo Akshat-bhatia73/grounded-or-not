@@ -1,166 +1,110 @@
 # Plan: Grounded or not
 
-A small checker. You give it a policy document and an AI answer. It tells you, sentence by sentence, which parts of the answer the policy backs up and which parts the AI made up.
+A small checker. It takes a policy document and an AI answer, and says for each sentence of the answer whether the policy supports it.
 
 - Language: Python 3, standard library only (no installs, no API keys)
 - Tests: `unittest` (also runs under `pytest`)
-- Time box: about 60 minutes for the core
+- Time box: about 60 minutes
 
----
+## Target behaviour
 
-## Part 1: Understand it from the ground up
+Policy used in the examples:
 
-### Step 1. Do it by hand first
+> Customers can request a full refund within 30 days of purchase. Refunds are sent to the original payment method. Standard shipping takes 5 business days. Sale items cannot be returned.
 
-Here is one line from a refund policy:
-
-> Customers can request a full refund within 30 days of purchase.
-
-Here are three things an AI assistant might say:
-
-| AI says | Your gut says |
-|---|---|
-| "You can get a full refund within 30 days of purchase." | Fine. The policy says that. |
-| "You can get a full refund within 60 days." | Wrong. The policy says 30. |
-| "You can get a full refund within 30 days, and we pay return shipping." | Half right. The 30 days is real. The shipping part is made up. |
-
-You just did the whole job in your head. Slow down and look at what you actually did:
-
-1. **You cut the answer into separate statements.** One sentence, one statement. Each gets its own verdict.
-2. **You found the policy line it's talking about.** Out of the whole policy, you went to the refund line, not the shipping line.
-3. **You checked the words.** Are the answer's important words ("full", "refund", "30", "days", "purchase") in that policy line?
-4. **You checked the numbers extra carefully.** "60" vs "30" is a tiny word difference but a big lie. Numbers have to match exactly.
-5. **You gave a label.** Supported, partly supported, or not supported.
-
-That's the whole program. Five steps. Everything below just writes these five steps down as code.
-
-### Step 2. Turn each step into a tiny function
-
-| What you did | Tiny function | What it does |
+| Answer sentence | Verdict | Reason shown |
 |---|---|---|
-| Cut into statements | `split_claims(text)` | Splits text into sentences |
-| Get the important words | `key_words(sentence)` | Lowercases, drops filler words ("the", "can", "you"), trims endings ("refunds" becomes "refund") |
-| Find the policy line | `best_match(claim, policy_sentences)` | Picks the policy sentence that shares the most important words with the claim |
-| Check the numbers | `numbers(sentence)` | Pulls out "30", "60", "5%" so they can be compared exactly |
-| Give a label | `judge(claim, best_line)` | Applies the rules below and returns a verdict plus the reason |
+| You can get a full refund within 30 days of purchase. | supported | every key word is in the policy line |
+| You can get a full refund within 60 days. | unsupported | answer says 60, policy line says 30 |
+| You cannot get a full refund within 30 days of purchase. | unsupported | policy line says the opposite |
+| Sale items can be returned. | unsupported | policy line says the opposite |
+| You can get a full cash refund within 30 days of purchase. | partial | policy never mentions: cash |
+| You can get a full refund within 30 days, and we pay return shipping. | partial | policy never mentions: pay, return, shipping |
+| Our office is open on weekends. | unsupported | policy says nothing about this |
 
-The labelling rules, in order:
+The second, third and fourth rows are the ones that matter most. Each shares almost every word with the policy and is still wrong, so word overlap alone would pass them.
 
-1. If the claim has a number that the matched policy line doesn't have, the verdict is **unsupported**. The reason says "answer says 60, policy says 30".
-2. Count what share of the claim's important words appear in the matched policy line.
-3. At 80% or more, the verdict is **supported**.
-4. Between 40% and 80%, the verdict is **partial**. That's the "in between" case. The reason lists the words the policy never mentions (for example "return, shipping, pay").
-5. Below 40%, the verdict is **unsupported**.
-
-The 40% and 80% cut-offs are starting guesses. The three example cases will tell us whether they need moving.
-
-### Step 3. Put one front door on all of it
-
-Nobody using the checker should have to know about those five little functions. They should only see this:
+## Interface
 
 ```python
 report = check(reference, answer)
+
+report.verdict             # "supported" | "partial" | "unsupported", for the whole answer
+report.claims              # one entry per sentence of the answer
+report.claims[0].text      # the sentence
+report.claims[0].verdict   # "supported" | "partial" | "unsupported"
+report.claims[0].evidence  # the policy line it was compared with, or None
+report.claims[0].missing   # key words the policy line doesn't have (always filled in)
+report.claims[0].reason    # one plain sentence
 ```
 
-and get back:
+`check` takes two strings and returns a report. It doesn't print, read files or keep state, and the same input always gives the same output. The CLI and the tests both call it and nothing else.
 
-```python
-report.verdict          # "supported" | "partial" | "unsupported"  (for the whole answer)
-report.claims           # one entry per sentence of the answer
-report.claims[0].text      # "You can get a full refund within 60 days."
-report.claims[0].verdict   # "unsupported"
-report.claims[0].evidence  # "Customers can request a full refund within 30 days of purchase."
-report.claims[0].reason    # "answer says 60, policy says 30"
-```
+## Rules
 
-The whole answer gets one overall verdict. It's **supported** if every claim is supported, **unsupported** if none are, and **partial** for any mix.
+A claim is one sentence of the answer. For each claim:
 
-It's one call that takes two strings and returns a plain result. It doesn't print anything, read any files, or keep anything between calls.
+1. **Find the policy line.** Pick the policy sentence that shares the most key words and numbers with the claim. Key words are what is left after lowercasing, dropping filler words ("the", "you", "can") and trimming endings ("refunds" becomes "refund").
+2. **Nothing to compare with.** If fewer than two key words are shared, the verdict is unsupported: the policy says nothing about this.
+3. **Numbers must match.** If the claim has a number the policy line doesn't have, the verdict is unsupported.
+4. **Negation must match.** If one side has "not", "no", "never", "cannot" or "n't" and the other doesn't, the verdict is unsupported.
+5. **All key words present.** If every key word of the claim is in the policy line, the verdict is supported.
+6. **Some key words missing.** If at least half are present, the verdict is partial and the missing words are listed. Otherwise it is unsupported.
 
-### Step 4. Now the design words make sense
+The whole answer is supported if every claim is supported, unsupported if every claim is unsupported, and partial for anything else.
 
-You've already built the thing in your head. These words just name what you built.
+## Decisions
 
-- **Module.** Anything with a front door and stuff behind it. `check` and everything behind it is one module. So is `key_words` on its own. The word works at any size.
-- **Interface.** Everything you need to know to use the front door. That's more than the function signature. Here it is "pass two strings, get a report back, it never prints or reads files, the same input always gives the same output, and verdicts are one of three words." If a caller has to know it, it's part of the interface.
-- **Implementation.** Everything behind the door: the five tiny functions and the rules.
-- **Depth.** How much the module does for you compared with how much you have to learn to use it. You learn one call and get sentence splitting, matching, number checking and labelling. That's a **deep** module. A shallow one would make you call all five steps yourself, in the right order. Then the "door" is as complicated as the stuff behind it, and it isn't really helping you.
-- **Leverage.** What the caller gets from depth. The CLI, the tests and any future web page each write one line, `check(ref, ans)`, and get all of it.
-- **Locality.** What the person fixing it gets from depth. Say we decide "thirty" should count as "30". That fix goes in one place, `numbers()`, and every caller gets it for free. Nobody else's code changes.
-- **Seam.** A place where you can swap out behaviour without editing the code around it. The front door of `check` is our one real seam. Tests and the CLI both plug in there.
-- **Adapter.** Something that plugs into a seam. Our CLI is an adapter: it reads two files, calls `check`, and prints the report. It's a thin wrapper and that's fine. All the brains are behind the door.
+- **Supported means every key word, not most of them.** With five or six key words per sentence, an 80% bar lets one invented word through ("full cash refund"). The strict bar costs some correct paraphrases, which land in partial.
+- **When unsure, flag.** A wrong "supported" sends a made-up policy to a customer. A wrong "partial" costs someone a second look. The rules lean toward the second mistake.
+- **Numbers and negation are checked before words.** These are the cases where the wording is nearly identical and the meaning is different.
+- **One cut-off, not two.** The only tuned number left is "at least half the key words" for partial. The in-between example case does not depend on it (see below).
+- **No pluggable matcher.** There is one matching method, so there is no seam for swapping it. If a second one turns up, that is the time to add it.
+- **Tests go through `check`.** They assert verdicts, not helper behaviour, so the helpers can be rewritten freely.
 
-Three rules from the skill, applied here:
+## Known failure modes
 
-1. **The deletion test.** Imagine deleting `check`. The CLI and every test would have to redo splitting, matching and number checking themselves. The complexity would come back in several places, so `check` is pulling its weight. Now imagine deleting a pointless `ClaimSplitterFactory` class. Nothing comes back, so it was never needed. Don't build it.
-2. **Tests go through the front door.** The tests call `check(policy, answer)` and look at verdicts. They don't poke at `key_words`. Then we can rewrite the insides freely, and as long as the verdicts stay right, the tests stay green.
-3. **One adapter is a guess, two is a real seam.** It's tempting to make the matcher pluggable ("one day we might use embeddings!"). We only have one matcher, so we don't add a plug for it. If an embeddings matcher ever shows up for real, that's when we add the seam.
+These go in the README, with one example each.
 
-### Step 5. The picture
+- **Synonyms and paraphrase.** "Your money goes back to the card you paid with" is true but shares no key words with "Refunds are sent to the original payment method", so it comes out unsupported.
+- **Harmless negation.** "Don't worry, you can request a full refund within 30 days of purchase" is flagged as the opposite of the policy because of "don't".
+- **Facts stitched from two lines.** "Refunds are sent within 5 business days" borrows the number from the shipping line. It comes out unsupported, but the reason points at the refund line's 30, not at the stitching.
+- **Spelled-out numbers.** "Thirty days" is not compared with "30 days".
+- **Numbers without units.** "5 days" matches "5 business days", and would also match "5 dollars".
+- **One claim per sentence.** A sentence with a true half and an invented half gets one verdict (partial), with the invented words listed. It is not split in two.
 
-```
-   policy.txt   answer.txt
-        \          /
-         \        /
-     ┌──────────────────┐
-     │  check(ref, ans) │   ← the front door (interface): two strings in, report out
-     ├──────────────────┤
-     │ split_claims     │
-     │ key_words        │   ← the insides (implementation): free to change
-     │ numbers          │
-     │ best_match       │
-     │ judge            │
-     └──────────────────┘
-        /          \
-   cli.py          tests/
-  (adapter:        (go through the
-   files in,        same front door)
-   text out)
-```
-
----
-
-## Part 2: The build plan
-
-### Files
+## Files
 
 ```
 grounded/
-  checker.py      # check() and the five tiny helpers. All the logic lives here.
+  checker.py      # check() and its helpers. All the logic lives here.
   __main__.py     # CLI: python -m grounded policy.txt answer.txt
 cases/
-  policy.txt      # a short made-up refund/shipping policy
-  supported.txt   # answer the policy fully backs up
-  unsupported.txt # answer that changes a number / invents a rule
-  partial.txt     # answer that's half real, half invented
+  policy.txt      # a short made-up support policy
+  supported.txt   # every sentence is backed by the policy
+  unsupported.txt # a changed number and an invented rule
+  partial.txt     # one sentence the policy backs, one it doesn't
 tests/
-  test_cases.py   # runs the three cases through check() and asserts verdicts
-README.md         # what it is, how to run it, how it works in 5 lines
-NOTES.md          # where the checker gets it wrong (stretch)
+  test_cases.py
+README.md         # what it is, how to run it, where it gets things wrong
 ```
 
-### Core (about 45 minutes)
+## Build order
 
-1. **Write the cases first (10 min).** Write `policy.txt` and the three answers by hand, in your own words. The brief says "cases you wrote yourself", so this part is yours. Codex can build the checker.
-2. **Write the tests (5 min).** One test per case, each asserting the overall verdict and one specific claim's verdict. They will fail at this point.
-3. **Write `checker.py` (20 min).** The five helpers plus `check()`. Plain dataclasses for the report.
-4. **Write the CLI (5 min).** Read two files, call `check`, print one line per claim (`[PARTIAL] claim text, missing: shipping`), and exit with code 1 if anything is unsupported.
-5. **Write the README (5 min).** Include the run commands `python -m grounded cases/policy.txt cases/partial.txt` and `python -m unittest`.
+1. **Cases (10 min).** Write `policy.txt` and the three answers by hand. The in-between case is two sentences, one supported and one invented, so its overall verdict is partial because of the mix and not because of a cut-off.
+2. **Tests (5 min).** One test per case, asserting the overall verdict and each claim's verdict. Two one-line guards: a changed number is unsupported, and a flipped "can" / "cannot" is unsupported.
+3. **Checker (25 min).** `checker.py` with plain dataclasses for the report. Missing words are reported as the original words, not the trimmed forms.
+4. **CLI (5 min).** Read two files, call `check`, print one line per claim with its verdict and reason. Exit code 1 if any claim is unsupported.
+5. **README (10 min).** Run commands, a five-line explanation of the rules, and the failure modes above.
 
-### Stretches (only if there's time)
+## Stretches
 
-- **Contradicts.** Add a fourth verdict, `contradicted`, for when a number differs or the negation flips ("can" vs "cannot") against the matched line. Right now those just count as `unsupported`.
-- **Off topic.** If no policy line shares more than one important word, give the reason "off topic".
-- **Missing required facts.** Add `check(reference, answer, required=["30 days"])` to flag required facts the answer never mentions. It's an optional keyword, so the simple call stays the same.
-- **NOTES.md.** Write down honest failure modes: synonyms ("money back" vs "refund"), paraphrase, spelled-out numbers ("thirty"), a claim that is true but spread across two policy sentences, and word overlap with the meaning flipped ("refunds are not available after 30 days").
+In this order, if there is time:
 
-### Repo hygiene
+1. **Contradicted.** A fourth verdict for rules 3 and 4, so "the policy says otherwise" is told apart from "the policy doesn't say".
+2. **Off topic.** Its own reason for rule 2, plus a case for it.
+3. **Required facts left out.** `check(reference, answer, required=["30 days"])` lists required facts the answer never mentions. It is an optional keyword, so the two-argument call is unchanged.
 
-- Public repo: `Akshat-bhatia73/grounded-or-not`
-- All `gh` and `git` actions go through the `Akshat-bhatia73` account, with commits under its noreply email
-- No secrets and no employer code
+## How it gets built
 
-### Two things to decide
-
-- The brief says **"Use Codex to build it."** This plan is the "ask it to propose a plan, then push back" step. Hand Codex Part 2 and argue with it.
-- The brief says **"three example cases you wrote yourself."** Write `cases/` by hand, even if Codex writes the code.
+The cases are written by hand. Codex builds the checker from this plan, and anything it changes or pushes back on is noted in the README.
