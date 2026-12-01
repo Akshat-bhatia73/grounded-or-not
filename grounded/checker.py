@@ -1,21 +1,22 @@
 """Check which sentences of an answer a reference document supports.
 
-The only public entry point is `check(reference, answer)`. Everything else in
-this file is a helper and may change.
+The public surface is `check(reference, answer)` and the `Report` / `Claim`
+it returns. Everything prefixed with an underscore is a helper and may change.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 SUPPORTED = "supported"
 PARTIAL = "partial"
 UNSUPPORTED = "unsupported"
+NO_CLAIM = "no claim"
 
 # Words that carry no fact on their own. Prepositions such as "within",
 # "after" and "before" are deliberately NOT here: they change meaning.
-FILLER = {
+_FILLER = frozenset({
     "a", "an", "the", "and", "or", "but", "so", "if", "then", "also",
     "i", "me", "my", "you", "your", "we", "our", "us", "they", "them", "their",
     "it", "its", "this", "that", "these", "those", "there", "here",
@@ -24,13 +25,17 @@ FILLER = {
     "do", "does", "did", "have", "has", "had", "get", "gets", "got",
     "of", "to", "in", "on", "at", "for", "by", "with", "from", "as", "into",
     "just", "any", "all", "some", "yes", "please",
-}
+})
 
-NEGATIONS = {"not", "no", "never", "cannot", "none", "nor"}
+_NEGATIONS = frozenset({"not", "no", "never", "cannot", "none", "nor", "neither", "without", "non"})
 
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+")
+_LIST_MARKER = re.compile(r"^\s*(?:[-*•]+|#+|\d+[.)])\s+")
 _TOKEN = re.compile(r"\d+(?:\.\d+)?%?|[a-z]+(?:'[a-z]+)?")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?%?")
+_THOUSANDS_COMMA = re.compile(r"(?<=\d),(?=\d{3}\b)")
+_PERCENT_WORD = re.compile(r"(?<=\d)\s*percent\b")
+_NON_PREFIX = re.compile(r"\bnon-?(?=[a-z]{4})")
 
 
 @dataclass(frozen=True)
@@ -38,14 +43,14 @@ class Claim:
     text: str
     verdict: str
     evidence: str | None
-    missing: list[str] = field(default_factory=list)
+    missing: tuple[str, ...] = ()
     reason: str = ""
 
 
 @dataclass(frozen=True)
 class Report:
     verdict: str
-    claims: list[Claim]
+    claims: tuple[Claim, ...]
 
 
 def check(reference: str, answer: str) -> Report:
@@ -53,98 +58,146 @@ def check(reference: str, answer: str) -> Report:
 
     Pure: no printing, no file access, no state. Same input, same output.
     """
-    policy_lines = split_claims(reference)
-    claims = [judge(text, best_match(text, policy_lines)) for text in split_claims(answer)]
-    return Report(verdict=overall(claims), claims=claims)
+    lines = [_read(text) for text in _split_sentences(reference)]
+    claims = tuple(_judge(claim, _best_match(claim, lines))
+                   for claim in map(_read, _split_sentences(answer)))
+    return Report(verdict=_overall(claims), claims=claims)
 
 
-# --- helpers -----------------------------------------------------------------
+# --- reading a sentence ------------------------------------------------------
 
-def split_claims(text: str) -> list[str]:
-    return [s.strip() for s in _SENTENCE_END.split(text.strip()) if s.strip()]
-
-
-def _tokens(sentence: str) -> list[str]:
-    return _TOKEN.findall(sentence.lower().replace("’", "'"))
-
-
-def _stem(word: str) -> str:
-    if _NUMBER.fullmatch(word):
-        return word
-    for suffix, keep in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3 and not word.endswith("ss"):
-            return word[: -len(suffix)] + keep
-    return word
+@dataclass(frozen=True)
+class _Sentence:
+    """A sentence with everything the rules need, worked out once."""
+    text: str
+    keys: dict[str, str]        # trimmed form -> word as written
+    numbers: frozenset[str]
+    negated: bool
 
 
-def key_words(sentence: str) -> dict[str, str]:
-    """Map trimmed form -> original word, for words that carry a fact."""
-    keys: dict[str, str] = {}
-    for tok in _tokens(sentence):
-        if tok in FILLER or _is_negation(tok):
-            continue
-        keys.setdefault(_stem(tok), tok)
-    return keys
+def _split_sentences(text: str) -> list[str]:
+    """Split on sentence ends and on line breaks; drop list markers.
+
+    A line break always ends a sentence, so a bulleted policy with no full
+    stops still becomes one line per rule.
+    """
+    sentences = []
+    for line in text.splitlines():
+        line = _LIST_MARKER.sub("", line).strip()
+        sentences += [s.strip() for s in _SENTENCE_END.split(line) if _TOKEN.search(s.lower())]
+    return sentences
 
 
-def numbers(sentence: str) -> set[str]:
-    return set(_NUMBER.findall(sentence))
+def _normalise(sentence: str) -> str:
+    text = sentence.lower().replace("’", "'")
+    text = _THOUSANDS_COMMA.sub("", text)       # 1,000 -> 1000
+    text = _PERCENT_WORD.sub("%", text)         # 5 percent -> 5%
+    return _NON_PREFIX.sub("non ", text)        # non-refundable -> non refundable
 
 
 def _is_negation(token: str) -> bool:
-    return token in NEGATIONS or token.endswith("n't")
+    return token in _NEGATIONS or token.endswith("n't")
 
 
-def is_negated(sentence: str) -> bool:
-    return any(_is_negation(t) for t in _tokens(sentence))
+def _stem(word: str) -> str:
+    """Crude trimming so that take/takes/taking and ship/shipped/shipping agree."""
+    if word[0].isdigit():
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        word = word[:-3] + "y"
+    elif word.endswith(("sses", "ches", "shes", "xes", "zes")):
+        word = word[:-2]
+    elif word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        word = word[:-1]
+    for suffix in ("ing", "ed"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)]
+            break
+    if len(word) > 3 and word.endswith("e"):
+        word = word[:-1]
+    if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "aeiou":
+        word = word[:-1]
+    return word
 
 
-def best_match(claim: str, policy_lines: list[str]) -> str | None:
+def _read(text: str) -> _Sentence:
+    tokens = _TOKEN.findall(_normalise(text))
+    keys: dict[str, str] = {}
+    for token in tokens:
+        if token not in _FILLER and not _is_negation(token):
+            keys.setdefault(_stem(token), token)
+    return _Sentence(
+        text=text,
+        keys=keys,
+        numbers=frozenset(t for t in tokens if t[0].isdigit()),
+        negated=any(_is_negation(t) for t in tokens),
+    )
+
+
+# Greetings and sign-offs. A sentence built only from these words (and filler)
+# makes no claim about the policy, so it is not judged.
+_COURTESY = frozenset(_stem(w) for w in """
+    thanks thank hello hi hey dear sorry apologies apologise apologize
+    inconvenience hope help helpful know let need anything else question reach
+    out contact welcome regards best kind great good nice day glad happy feel
+    free ask further more assist assistance sure certainly absolutely course
+    understand appreciate patience wish wonderful today touch again soon
+""".split())
+
+
+# --- judging -----------------------------------------------------------------
+
+def _best_match(claim: _Sentence, lines: list[_Sentence]) -> _Sentence | None:
     """The policy line sharing the most key words with the claim (first wins ties)."""
-    claim_keys = key_words(claim).keys()
     best, best_shared = None, 0
-    for line in policy_lines:
-        shared = len(claim_keys & key_words(line).keys())
+    for line in lines:
+        shared = len(claim.keys.keys() & line.keys.keys())
         if shared > best_shared:
             best, best_shared = line, shared
     return best
 
 
-def judge(claim: str, line: str | None) -> Claim:
-    claim_keys = key_words(claim)
-    line_keys = key_words(line).keys() if line else set()
-    missing = [orig for stem, orig in claim_keys.items() if stem not in line_keys]
-    present = len(claim_keys) - len(missing)
+def _judge(claim: _Sentence, line: _Sentence | None) -> Claim:
+    if claim.keys.keys() <= _COURTESY:
+        return Claim(claim.text, NO_CLAIM, None, (), "greeting or sign-off, nothing to check")
+
+    line_keys = line.keys.keys() if line else set()
+    missing = tuple(word for stem, word in claim.keys.items() if stem not in line_keys)
+    present = len(claim.keys) - len(missing)
 
     def result(verdict: str, reason: str) -> Claim:
-        return Claim(claim, verdict, line, missing, reason)
+        return Claim(claim.text, verdict, line.text if line else None, missing, reason)
 
-    # Rule 2: nothing to compare with.
-    if line is None or present < 2:
-        return result(UNSUPPORTED, "policy says nothing about this")
+    # Rule 2: nothing to compare with. One shared word is only enough when it
+    # is the claim's only key word ("No refunds.").
+    if line is None or present == 0 or (present < 2 and missing):
+        return Claim(claim.text, UNSUPPORTED, None, missing, "policy says nothing about this")
 
     # Rule 3: numbers must match.
-    extra = sorted(numbers(claim) - numbers(line))
+    extra = sorted(claim.numbers - line.numbers)
     if extra:
-        theirs = ", ".join(sorted(numbers(line))) or "no number"
+        theirs = ", ".join(sorted(line.numbers)) or "no number"
         return result(UNSUPPORTED, f"answer says {', '.join(extra)}, policy line says {theirs}")
 
     # Rule 4: negation must match.
-    if is_negated(claim) != is_negated(line):
+    if claim.negated != line.negated:
         return result(UNSUPPORTED, "policy line says the opposite")
 
     # Rules 5 and 6: key word coverage.
     if not missing:
         return result(SUPPORTED, "every key word is in the policy line")
-    if present * 2 >= len(claim_keys):
+    if present * 2 >= len(claim.keys):
         return result(PARTIAL, "policy never mentions: " + ", ".join(missing))
     return result(UNSUPPORTED, "policy never mentions: " + ", ".join(missing))
 
 
-def overall(claims: list[Claim]) -> str:
-    verdicts = {c.verdict for c in claims}
+def _overall(claims: tuple[Claim, ...]) -> str:
+    """Greetings are left out. With nothing left to judge, the answer makes no claim."""
+    verdicts = {c.verdict for c in claims} - {NO_CLAIM}
+    if not verdicts:
+        return NO_CLAIM
     if verdicts == {SUPPORTED}:
         return SUPPORTED
-    if not verdicts or verdicts == {UNSUPPORTED}:
+    if verdicts == {UNSUPPORTED}:
         return UNSUPPORTED
     return PARTIAL

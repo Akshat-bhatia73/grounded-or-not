@@ -108,3 +108,16 @@ In this order, if there is time:
 ## How it gets built
 
 The cases are written by hand. Codex builds the checker from this plan, and anything it changes or pushes back on is noted in the README.
+
+## Changes after review
+
+A review of the built checker led to these changes. The rules above are the original plan; the README has the current rules.
+
+- **Greetings are not judged.** A fourth verdict, "no claim", covers sentences made only of greeting words. They are left out of the overall verdict.
+- **More negations.** "without", "neither" and the "non-" prefix now count.
+- **Word endings.** take/takes/taking and purchase/purchased now trim to the same form.
+- **Line breaks.** Every line of the policy is its own policy line, so bulleted policies work.
+- **Rule 2.** A claim with a single key word can be supported when the policy has that word.
+- **Number formats.** "1,000" equals "1000" and "5 percent" equals "5%".
+- **Exit code.** The CLI exits 0 only when the whole answer is supported.
+- **Labelled set.** `labelled/` holds 31 hand-labelled sentences and a script that scores the checker against them.

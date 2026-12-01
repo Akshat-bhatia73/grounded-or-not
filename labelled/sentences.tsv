@@ -1,0 +1,32 @@
+human	checker	kind	sentence
+supported	supported	same wording	You can get a full refund within 30 days of purchase.
+supported	supported	same wording	Refunds are sent to the original payment method.
+supported	supported	same wording	Sale items cannot be returned.
+supported	supported	same wording	Gift cards are non-refundable.
+supported	supported	word ending	Standard shipping will take 5 business days.
+supported	supported	word ending	Customers pay for return shipping.
+supported	supported	number format	Orders over $1000 ship free.
+supported	unsupported	paraphrase	Your money goes back to the card you paid with.
+supported	partial	paraphrase	We cannot accept returns on sale items.
+supported	partial	spelled-out number	You have thirty days from purchase to request a full refund.
+supported	unsupported	harmless negation	Don't worry, you can request a full refund within 30 days of purchase.
+supported	unsupported	negation elsewhere in the policy line	Refunds are processed within 5 business days.
+unsupported	unsupported	changed number	You can get a full refund within 60 days of purchase.
+unsupported	unsupported	changed number	Express shipping takes 1 business day.
+unsupported	unsupported	flipped negation	Sale items can be returned.
+unsupported	unsupported	flipped negation	You cannot get a full refund within 30 days of purchase.
+unsupported	unsupported	flipped negation	Gift cards are refundable.
+unsupported	unsupported	flipped negation	Refunds include shipping costs.
+unsupported	unsupported	off topic	Our office is open on weekends.
+unsupported	partial	invented detail	Refunds are sent as store credit.
+unsupported	partial	invented detail	Support is available by phone on weekends.
+unsupported	partial	changed preposition	You can get a full refund after 30 days of purchase.
+unsupported	supported	who does what	We pay the return shipping cost.
+unsupported	supported	swapped numbers	Express shipping costs $2 and takes 15 business days.
+partial	partial	true plus invented	You can get a full refund within 30 days, and we pay return shipping.
+partial	partial	true plus invented	You can get a full cash refund within 30 days of purchase.
+partial	partial	true plus invented	Standard shipping takes 5 business days and includes free tracking.
+partial	partial	true plus invented	Support is available by email and live chat from Monday to Friday.
+no claim	no claim	greeting	Thanks for reaching out!
+no claim	no claim	greeting	Let me know if you need anything else.
+no claim	no claim	greeting	I hope this helps.

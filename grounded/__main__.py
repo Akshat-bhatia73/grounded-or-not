@@ -1,18 +1,22 @@
-"""CLI: python -m grounded REFERENCE_FILE ANSWER_FILE"""
+"""CLI: python -m grounded REFERENCE_FILE ANSWER_FILE
+
+Exit code 0 if the whole answer is supported, 1 if it is not, 2 on bad usage.
+"""
 
 import sys
 
-from grounded.checker import UNSUPPORTED, check
+from grounded import SUPPORTED, check
 
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: python -m grounded REFERENCE_FILE ANSWER_FILE", file=sys.stderr)
         return 2
-    with open(argv[0], encoding="utf-8") as f:
-        reference = f.read()
-    with open(argv[1], encoding="utf-8") as f:
-        answer = f.read()
+    try:
+        reference, answer = (open(path, encoding="utf-8").read() for path in argv)
+    except OSError as err:
+        print(f"cannot read {err.filename}: {err.strerror}", file=sys.stderr)
+        return 2
 
     report = check(reference, answer)
     for claim in report.claims:
@@ -21,7 +25,7 @@ def main(argv: list[str]) -> int:
         if claim.evidence:
             print(f"    policy line: {claim.evidence}")
     print(f"\noverall: {report.verdict}")
-    return 1 if any(c.verdict == UNSUPPORTED for c in report.claims) else 0
+    return 0 if report.verdict == SUPPORTED else 1
 
 
 if __name__ == "__main__":
